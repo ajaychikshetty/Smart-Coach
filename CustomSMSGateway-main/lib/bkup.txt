@@ -1,0 +1,132 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:telephony/telephony.dart';
+
+final telephony = Telephony.instance;
+String? serverIp; // user-provided FastAPI IP
+@pragma('vm:entry-point')
+void dummyBackgroundHandler(SmsMessage message) {
+  // Do nothing
+}
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+
+  bool? permissionsGranted = await telephony.requestPhoneAndSmsPermissions;
+
+  if (permissionsGranted ?? false) {
+    runApp(const MyApp());
+  } else {
+    print("❌ SMS permissions not granted");
+  }
+}
+
+class MyApp extends StatefulWidget {
+  const MyApp({super.key});
+
+  @override
+  State<MyApp> createState() => _MyAppState();
+}
+
+class _MyAppState extends State<MyApp> {
+  Timer? pollingTimer;
+  final ipController = TextEditingController();
+
+  void startPolling() async {
+    pollingTimer?.cancel();
+    pollingTimer = Timer.periodic(const Duration(seconds: 5), (timer) async {
+      if (serverIp == null || serverIp!.isEmpty) return;
+
+      try {
+        var url = Uri.parse("http://$serverIp:5000/get_sms");
+        var response = await http.get(url);
+
+        if (response.statusCode == 200) {
+          var data = jsonDecode(response.body);
+
+          if (data["status"] != "empty") {
+            String number = data["number"];
+            String msg = data["msg"];
+
+            await telephony.sendSms(
+              to: number,
+              message: msg,
+              // statusListener: (SendStatus status) {
+              //   print("📤 SMS to $number: $status");
+              // },
+            );
+          }
+        }
+      } catch (e) {
+        print("❌ Polling error: $e");
+      }
+    });
+
+    // Forward incoming SMS
+    telephony.listenIncomingSms(
+      onNewMessage: (SmsMessage message) async {
+        if (serverIp == null || serverIp!.isEmpty) return;
+
+        final text = message.body ?? "";
+        final sender = message.address ?? "";
+
+        try {
+          var url = Uri.parse("http://$serverIp:5000/receive_sms");
+          await http.post(url,
+              headers: {"Content-Type": "application/json"},
+              body: jsonEncode({"from": sender, "msg": text}));
+
+          print("✅ Forwarded incoming SMS: $text");
+        } catch (e) {
+          print("❌ Failed to send incoming SMS: $e");
+        }
+      },
+      listenInBackground: false,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: "SMS Gateway",
+      home: Scaffold(
+        appBar: AppBar(title: const Text("📡 SMS Gateway")),
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              TextField(
+                controller: ipController,
+                decoration: const InputDecoration(
+                  labelText: "FastAPI Server IP",
+                  hintText: "192.168.0.xxx",
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              ElevatedButton(
+                onPressed: () {
+                  setState(() {
+                    serverIp = ipController.text.trim();
+                  });
+                  startPolling();
+                },
+                child: const Text("Connect & Start Polling"),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                serverIp == null
+                    ? "❌ Not connected"
+                    : "✅ Connected to $serverIp",
+                style: const TextStyle(fontSize: 16),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
