@@ -3,11 +3,11 @@ import { Loader2, AlertTriangle } from 'lucide-react';
 import { Header } from './components/Header';
 import { CoachCard } from './components/CoachCard';
 import { AlertsSection } from './components/AlertsSection';
-import { EmergencyAlertsSection } from './components/EmergencyAlertsSection';
 import { GPSInfoCard } from './components/GPSInfoCard';
 import { StatusLegend } from './components/StatusLegend';
 import type { TrainData } from './types';
 import { LiveMapSection } from './components/LiveMapSection';
+import { EmergencyAlertsSections } from './components/EmergencyAlertsSections';
 
 const API_URL = 'https://wv1tw7pa6b.execute-api.ap-south-1.amazonaws.com/train/12951';
 const REFRESH_INTERVAL = 5000;
@@ -99,22 +99,26 @@ function App() {
             </div>
           </div>
 
+
+
           <div className="space-y-6">
             <GPSInfoCard gps={data.gps} />
             <StatusLegend />
           </div>
         </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <AlertsSection alerts={data.alerts} />
-          <EmergencyAlertsSection alerts={data.alerts} />
-        </div>
+ {/* In the grid — EmergencyAlertsSection now manages its own data, no props needed */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <AlertsSection alerts={data.alerts} />
+            <EmergencyAlertsSections />   {/* 👈 no props */}
+          </div>
+       
         <div className="mt-8">
           <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wide mb-4">
             Live Journey Map
           </h2>
           <LiveMapSection data={data} />
         </div>
+       
       </main>
     </div>
   );

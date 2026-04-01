@@ -26,3 +26,15 @@ export interface TrainData {
   coaches: Coach[];
   alerts: Alert[];
 }
+export interface EmergencyAlert {
+  device_id: string;
+  train_id: string;
+  coach_id: string;
+  location: {
+    latitude: number | string | null;
+    longitude: number | string | null;
+  };
+  type: string;
+  priority: string;
+  timestamp: string;
+}
