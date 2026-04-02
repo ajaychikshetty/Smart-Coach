@@ -1,0 +1,44 @@
+# --- Python & Environment ---
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.venv
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+
+# --- Datasets (CRITICAL: Do not upload 1.5GB to Git) ---
+# This ignores the dataset folder you showed in your screenshot
+dataset/
+data/
+*.zip
+*.tar
+*.gz
+
+# --- Training Outputs & Models ---
+# YOLO saves results here; these folders get huge
+runs/
+*.pt
+*.onnx
+*.engine
+*.openvino
+*.xml
+*.bin
+
+# --- IDE & Mac System Files ---
+.vscode/
+.idea/
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+.Spotlight-V100
+.Trashes
+
+# --- Logs & Debugging ---
+*.log
+tensorboard/
