@@ -16,7 +16,7 @@ os.makedirs(output_dir, exist_ok=True)
 # 4. Run inference
 results = model.predict(
     source=image_path,
-    conf=0.10,
+    conf=0.20,
     imgsz=640,
     iou=0.45,
     device='mps'
