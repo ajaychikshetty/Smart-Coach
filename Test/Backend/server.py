@@ -5,13 +5,14 @@ import cv2
 import numpy as np
 import base64
 import time
+import os
 
 app = FastAPI(title="Mumbai Local Headcount API")
 
 # ─────────────────────────────────────────────
 # Load lightweight model (IMPORTANT)
 # ─────────────────────────────────────────────
-MODEL_PATH = "/Users/ajaychikshetty/MajorProject/Test/Backend/model.pt"
+MODEL_PATH = "model.pt"
 model = YOLO(MODEL_PATH)
 
 print("✅ Model loaded")
@@ -99,3 +100,9 @@ async def predict(image: UploadFile = File(...)):
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.environ.get("PORT", 10000))
+    uvicorn.run("server:app", host="0.0.0.0", port=port)
