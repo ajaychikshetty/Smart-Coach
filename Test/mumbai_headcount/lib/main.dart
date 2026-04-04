@@ -1,9 +1,11 @@
 import 'dart:io';
 import 'dart:convert';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:camera/camera.dart';
 import 'package:http/http.dart' as http;
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 
 // ─────────────────────────────────────────────
 //  Entry point
@@ -18,7 +20,8 @@ Future<void> main() async {
   runApp(const MumbaiHeadcountApp());
 }
 
-const String kServerUrl = 'http://192.168.0.101:8000/predict';
+const String kServerUrl = 'https://smart-coach.onrender.com/predict';
+const String kHealthUrl = 'https://smart-coach.onrender.com/health';
 
 class MumbaiHeadcountApp extends StatelessWidget {
   const MumbaiHeadcountApp({super.key});
@@ -40,28 +43,112 @@ class MumbaiHeadcountApp extends StatelessWidget {
   }
 }
 
+// ─────────────────────────────────────────────
+//  API Service with warmup + compress + retry
+// ─────────────────────────────────────────────
 class ApiService {
+  /// Pings the health endpoint to wake Render from sleep.
+  static Future<void> _warmUp() async {
+    try {
+      await http
+          .get(Uri.parse(kHealthUrl))
+          .timeout(const Duration(seconds: 30));
+    } catch (_) {
+      // Best-effort — ignore failures
+    }
+  }
+
+  /// Compresses [imageFile] to reduce upload size and server processing time.
+  static Future<File> _compressImage(File file) async {
+    final targetPath =
+        '${file.parent.path}/compressed_${file.uri.pathSegments.last}';
+    final result = await FlutterImageCompress.compressAndGetFile(
+      file.path,
+      targetPath,
+      quality: 72,
+      minWidth: 1280,
+      minHeight: 720,
+    );
+    return result != null ? File(result.path) : file;
+  }
+
   /// Sends [imageFile] to the FastAPI server.
+  /// Warms up the server first, compresses the image, and retries up to 3×.
   /// Returns {count: int, annotatedImageBytes: Uint8List}
   static Future<({int count, Uint8List annotatedBytes})> predict(
       File imageFile) async {
-    final uri = Uri.parse(kServerUrl);
-    final request = http.MultipartRequest('POST', uri)
-      ..files.add(await http.MultipartFile.fromPath('image', imageFile.path));
+    // 1. Wake the server
+    await _warmUp();
+    await Future.delayed(const Duration(seconds: 2));
 
-    final streamed = await request.send().timeout(const Duration(seconds: 100));
-    final response = await http.Response.fromStream(streamed);
+    // 2. Compress image
+    final compressed = await _compressImage(imageFile);
 
-    if (response.statusCode != 200) {
-      throw Exception('Server error ${response.statusCode}: ${response.body}');
+    // 3. Send with retries
+    const maxAttempts = 3;
+    Exception? lastError;
+
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        final uri = Uri.parse(kServerUrl);
+        final request = http.MultipartRequest('POST', uri)
+          ..files.add(
+              await http.MultipartFile.fromPath('image', compressed.path));
+
+        final streamed = await request
+            .send()
+            .timeout(const Duration(seconds: 180));
+        final response = await http.Response.fromStream(streamed)
+            .timeout(const Duration(seconds: 180));
+
+        if (response.statusCode == 502 || response.statusCode == 503) {
+          lastError =
+              Exception('Server unavailable (${response.statusCode}). '
+                  'Attempt $attempt of $maxAttempts.');
+          if (attempt < maxAttempts) {
+            await Future.delayed(Duration(seconds: 5 * attempt));
+            continue;
+          }
+          throw lastError;
+        }
+
+        if (response.statusCode != 200) {
+          throw Exception(
+              'Server error ${response.statusCode}: ${response.body}');
+        }
+
+        final json = jsonDecode(response.body) as Map<String, dynamic>;
+        final count = json['count'] as int;
+        final b64 = json['annotated_image'] as String;
+        final bytes = base64Decode(b64);
+        return (count: count, annotatedBytes: bytes);
+
+      } on http.ClientException catch (e) {
+        lastError = Exception(
+          e.message.contains('Connection closed')
+              ? 'Server closed the connection (likely timed out). '
+                  'Attempt $attempt of $maxAttempts.'
+              : 'Connection error: ${e.message}',
+        );
+        if (attempt < maxAttempts) {
+          await Future.delayed(Duration(seconds: 5 * attempt));
+          continue;
+        }
+      } on TimeoutException {
+        lastError =
+            Exception('Request timed out. Attempt $attempt of $maxAttempts.');
+        if (attempt < maxAttempts) {
+          await Future.delayed(Duration(seconds: 5 * attempt));
+          continue;
+        }
+      } on SocketException catch (e) {
+        throw Exception(
+            'Cannot reach server. Check your internet connection.\n$e');
+      }
     }
 
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    final count = json['count'] as int;
-    final b64 = json['annotated_image'] as String;
-    final bytes = base64Decode(b64);
-
-    return (count: count, annotatedBytes: bytes);
+    throw lastError ??
+        Exception('All $maxAttempts attempts failed. Please try again.');
   }
 }
 
@@ -85,6 +172,7 @@ class _HeadcountScreenState extends State<HeadcountScreen>
   Uint8List? _annotatedImageBytes;
   int _headCount = 0;
   String? _errorMessage;
+  String _processingStatus = 'Waking up server…';
 
   late AnimationController _pulseCtrl;
   late Animation<double> _pulseAnim;
@@ -107,7 +195,8 @@ class _HeadcountScreenState extends State<HeadcountScreen>
       vsync: this,
       duration: const Duration(milliseconds: 600),
     );
-    _resultFade = CurvedAnimation(parent: _resultCtrl, curve: Curves.easeOut);
+    _resultFade =
+        CurvedAnimation(parent: _resultCtrl, curve: Curves.easeOut);
 
     _initCamera();
   }
@@ -141,6 +230,7 @@ class _HeadcountScreenState extends State<HeadcountScreen>
 
     setState(() {
       _screenState = _ScreenState.processing;
+      _processingStatus = 'Waking up server…';
       _errorMessage = null;
     });
 
@@ -148,7 +238,18 @@ class _HeadcountScreenState extends State<HeadcountScreen>
       final xFile = await _cameraController!.takePicture();
       final file = File(xFile.path);
 
-      // Send to FastAPI server
+      // Update status message after warmup delay
+      Future.delayed(const Duration(seconds: 3), () {
+        if (mounted && _screenState == _ScreenState.processing) {
+          setState(() => _processingStatus = 'Compressing image…');
+        }
+      });
+      Future.delayed(const Duration(seconds: 5), () {
+        if (mounted && _screenState == _ScreenState.processing) {
+          setState(() => _processingStatus = 'Detecting heads with YOLO…');
+        }
+      });
+
       final result = await ApiService.predict(file);
 
       if (mounted) {
@@ -163,14 +264,23 @@ class _HeadcountScreenState extends State<HeadcountScreen>
       if (mounted) {
         setState(() {
           _errorMessage =
-              'Cannot reach server. Check IP in kServerUrl and that FastAPI is running.';
+              'Cannot reach server.\nCheck your internet connection.';
+          _screenState = _ScreenState.camera;
+        });
+      }
+    } on http.ClientException catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = e.message.contains('Connection closed')
+              ? 'Server timed out.\nTap scan to try again — it may need to warm up.'
+              : 'Connection error: ${e.message}';
           _screenState = _ScreenState.camera;
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
-          _errorMessage = 'Error: $e';
+          _errorMessage = '$e';
           _screenState = _ScreenState.camera;
         });
       }
@@ -185,6 +295,7 @@ class _HeadcountScreenState extends State<HeadcountScreen>
           _annotatedImageBytes = null;
           _headCount = 0;
           _errorMessage = null;
+          _processingStatus = 'Waking up server…';
         });
       }
     });
@@ -219,7 +330,7 @@ class _HeadcountScreenState extends State<HeadcountScreen>
 
           // ── Processing overlay ──
           if (_screenState == _ScreenState.processing)
-            const _ProcessingOverlay(),
+            _ProcessingOverlay(statusText: _processingStatus),
 
           // ── Top bar ──
           Positioned(
@@ -302,8 +413,7 @@ class _CameraPreviewLayer extends StatelessWidget {
 }
 
 // ─────────────────────────────────────────────
-//  Result layer — shows annotated image from server
-//  (bounding boxes already drawn by YOLO .plot())
+//  Result layer
 // ─────────────────────────────────────────────
 class _ResultLayer extends StatelessWidget {
   final Uint8List imageBytes;
@@ -391,9 +501,7 @@ class _TopBar extends StatelessWidget {
               ),
             ],
           ),
-
           const Spacer(),
-
           if (showCount)
             AnimatedContainer(
               duration: const Duration(milliseconds: 400),
@@ -459,10 +567,11 @@ class _TopBar extends StatelessWidget {
 }
 
 // ─────────────────────────────────────────────
-//  Processing overlay
+//  Processing overlay — now shows dynamic status
 // ─────────────────────────────────────────────
 class _ProcessingOverlay extends StatelessWidget {
-  const _ProcessingOverlay();
+  final String statusText;
+  const _ProcessingOverlay({required this.statusText});
 
   @override
   Widget build(BuildContext context) {
@@ -499,9 +608,20 @@ class _ProcessingOverlay extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 6),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 400),
+              child: Text(
+                statusText,
+                key: ValueKey(statusText),
+                style:
+                    const TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+            ),
+            const SizedBox(height: 12),
             const Text(
-              'Sending to YOLO server…',
-              style: TextStyle(color: Colors.white54, fontSize: 12),
+              'This may take up to 60 seconds\non first use.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white30, fontSize: 11),
             ),
           ],
         ),
@@ -557,7 +677,6 @@ class _BottomControls extends StatelessWidget {
             const SizedBox(width: 32),
             const _SideHint(icon: Icons.tune_rounded, label: 'TUNE'),
           ],
-
           if (screenState == _ScreenState.result) ...[
             GestureDetector(
               onTap: onReset,
@@ -580,7 +699,8 @@ class _BottomControls extends StatelessWidget {
                 child: const Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.refresh_rounded, color: Colors.white, size: 20),
+                    Icon(Icons.refresh_rounded,
+                        color: Colors.white, size: 20),
                     SizedBox(width: 10),
                     Text(
                       'NEW SCAN',
@@ -596,7 +716,6 @@ class _BottomControls extends StatelessWidget {
               ),
             ),
           ],
-
           if (screenState == _ScreenState.processing)
             const SizedBox(height: 88),
         ],
@@ -692,8 +811,8 @@ class _ErrorBanner extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
               child: Text(message,
-                  style:
-                      const TextStyle(color: Colors.white70, fontSize: 13))),
+                  style: const TextStyle(
+                      color: Colors.white70, fontSize: 13))),
           GestureDetector(
             onTap: onDismiss,
             child: const Icon(Icons.close_rounded,
