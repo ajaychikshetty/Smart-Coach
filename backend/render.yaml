@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: mumbai-headcount-api
+    env: python
+    plan: free
+    rootDir: Test/Backend 
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn server:app --host 0.0.0.0 --port 10000
